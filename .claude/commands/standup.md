@@ -15,32 +15,43 @@ Use the output as "Pre-collected data" for the steps below.
 Данные уже собраны:
 - `date_range` — диапазон дат
 - `since_date` — начальная дата для JQL/API
-- `jql` — готовый JQL для Jira
+- `jql` / `jql_updated` — JQL для тикетов с активностью со вчера (для «Сделано вчера», «Заблокировано»)
+- `jql_sprint` — JQL для открытых задач текущего спринта (для «Планы на сегодня»)
 - `is_monday` — флаг понедельника (для заголовка "Сделано (пт-вс)")
-- Git commits — список коммитов по репозиториям
+- Git commits — список коммитов по репозиториям с diffstat и файлами
 
 Извлеки эти значения из вывода скрипта и используй их напрямую.
 
 ## Step 4: Collect Jira + GitLab (parallel)
 
-**Make these 3 tool calls in a SINGLE turn (parallel)** to save round-trips:
+**Make these 4 tool calls in a SINGLE turn (parallel)** to save round-trips:
 
-1. `mcp__jira__jira_search` with the pre-computed `jql`. Pass only `{ "jql": "<jql string>" }` — do **not** pass a `fields` parameter (the default response already includes summary, status, type, priority, and assignee). If you do pass `fields`, it must be a JSON array of strings, never a comma-separated string, or Jira will return 400.
-2. `mcp__gitlab__list_my_merge_requests` with `{ "state": "merged", "per_page": 20 }`.
-3. `mcp__gitlab__list_my_merge_requests` with `{ "state": "opened", "per_page": 10 }`.
+1. `mcp__jira__jira_search` with the pre-computed `jql_updated` — тикеты с активностью со вчера. Pass only `{ "jql": "<jql_updated>" }` — do **not** pass a `fields` parameter (the default response already includes summary, status, type, priority, and assignee). If you do pass `fields`, it must be a JSON array of strings, never a comma-separated string, or Jira will return 400.
+2. `mcp__jira__jira_search` with the pre-computed `jql_sprint` — открытые задачи текущего спринта для раздела «Планы на сегодня». Same call shape as above.
+3. `mcp__gitlab__list_my_merge_requests` with `{ "state": "merged", "per_page": 20 }`.
+4. `mcp__gitlab__list_my_merge_requests` with `{ "state": "opened", "per_page": 10 }`.
 
 For each issue returned, extract:
 - Issue key (e.g., PROJ-1234)
 - Summary
 - Status name (Done, In Progress, Blocked, In Review, etc.)
+- Priority (from `jql_sprint` response — needed for ordering today's plans)
 
-Group issues by status name:
+Maintain two separate Jira pools:
+- **`jira_updated`** — результаты `jql_updated` (вчерашняя активность)
+- **`jira_sprint`** — результаты `jql_sprint` (открытые задачи спринта)
+
+Group `jira_updated` issues by status name:
 - **Done**: status is "Done", "Closed", "Resolved", "Released"
 - **In Progress**: status is "In Progress", "In Review", "In Development", "Code Review"
 - **Blocked**: status is "Blocked", "On Hold", "Waiting", "Impediment"
 - **Unknown statuses**: default to **In Progress** (Doing today) — do not drop them
 
-If Jira MCP is unavailable or the `jira_search` tool call fails, add "(Jira недоступна)" note in the output and continue with other sources.
+### 4a. Enrich claimed tickets (optional, on-demand)
+
+После Step 6a — для каждого `claimed_jira_key` (тикета, связанного с коммитом или MR) при необходимости вызови `mcp__jira__jira_get_issue` с `{ "issue_key": "TICKET-ID" }`, чтобы получить `description`. Используй это только тогда, когда коммиты/MR сами по себе не объясняют суть (например, коммит «fix» без подробностей). Возьми из описания 1 короткую фразу — добавишь её в раздел «Сделано вчера» как уточнение. Не вызывай для каждого тикета — только там, где реально нужно.
+
+If Jira MCP is unavailable or the `jira_search` tool call fails, add "(Jira недоступна)" note in the output and continue with other sources. Если недоступен только один из двух `jira_search` — используй то, что получилось, и пометь пропущенный блок соответственно.
 
 ## Step 5: Collect GitLab MR activity
 
@@ -95,6 +106,7 @@ Using the associations from 6a, build the final output lines. For each group of 
 - **Format with Jira and open MR**: `[TICKET-ID](jira-url) Jira summary — [MR !N](mr-url) in review`
 - **Format with Jira only** (no MR match): `[TICKET-ID](jira-url) Jira summary (repo_name)`
 - Use the Jira summary (not the commit message) as the description
+- **Enrichment (optional)**: when the Jira summary alone is vague (e.g. «fix», «update»), append a short `— <1-sentence gist>` pulled from the Jira description via `jira_get_issue` (Step 4a) OR from the diffstat/files collected in Step 3b (which files changed, new tests added, etc). The goal is a comprehensive one-line description of what was actually done — combine Jira summary + concrete code changes when both add value.
 
 **Unclaimed commits** (not in `claimed_commits`): group by `repo_name`. For each group, use the **summaries** from Step 3b (which are always populated — either diff-based or commit-message fallback):
 - Emit one line per summary item: `repo_name: summary text`
@@ -113,6 +125,31 @@ Using the associations from 6a, build the final output lines. For each group of 
 
 After assembling all sections, verify: no Jira ticket key appears in more than one section. If a duplicate is found, keep the entry in the higher-priority section (Done > Doing > Blocked) and suppress it from the lower-priority section.
 
+### 6d. Build «Планы на сегодня» from sprint pool
+
+Раздел «Планы на сегодня» формируется отдельно и не совпадает с «Doing» из Step 4 — он строится из `jira_sprint` (всех открытых тикетов текущего спринта, назначенных на пользователя) и открытых MR, требующих действий.
+
+Алгоритм:
+
+1. **Continuation (высший приоритет)** — тикеты, которые пользователь уже трогал: есть в `jira_sprint` И в `claimed_jira_keys` И их yesterday-section НЕ Done (т. е. работа не закрыта):
+   - Статус In Progress / In Review / Code Review → продолжаем в работе сегодня
+   - Формат: `[TICKET-ID](jira-url) Jira summary (В работе, продолжение)`
+
+2. **Open MRs requiring action** — открытые MR пользователя (из Step 5b) вне зависимости от stale:
+   - Формат: `[MR !N](web_url) — ожидает ревью / доработка по замечаниям (project-name)`
+   - Stale (>2 дней) остаётся в «Внимание», но упоминается и здесь как текущая работа
+
+3. **Next up (новые тикеты)** — тикеты из `jira_sprint`, НЕ попавшие в Continuation, отсортированные по приоритету (Highest → Lowest), затем по `updated DESC`. Возьми **до 3–5 штук** — это пул того, что планируется взять в работу сегодня:
+   - Статус To Do / Open / Backlog / Selected for Development → «в план»
+   - Статус In Progress / Code Review, но без коммитов/MR вчера → «возобновить»
+   - Формат: `[TICKET-ID](jira-url) Jira summary (Status, Priority)`
+
+4. **Blocked tickets (из `jira_sprint`)** — если в спринте есть тикеты со статусом Blocked/On Hold, которые не попали в «Заблокировано» из `jira_updated` (например, заблокированы давно, без вчерашней активности), включи их в «Заблокировано», пометив причину блокера, если она известна (первая строка `description` из `jira_get_issue`).
+
+5. **Dedup**: ни один тикет не должен попадать в «Планы на сегодня», если он уже в «Сделано вчера» со статусом Done (работа закрыта). Continuation-записи должны ссылаться на контекст вчерашней работы (упомяни репо/MR в скобках, если они есть).
+
+Если `jira_sprint` пуст или Jira недоступна, пропусти шаги 1/3/4 и собери раздел только из open MRs (шаг 2); если MR тоже нет — вывод раздела `### Планы на сегодня` пропусти.
+
 ## Step 7: Format the standup
 
 Use today's date formatted as DD.MM.YYYY.
@@ -121,12 +158,13 @@ Use today's date formatted as DD.MM.YYYY.
 ## Стендап — DD.MM.YYYY
 
 ### Сделано вчера
-- [[TICKET-ID](jira-url)] Описание (repo) — [MR !N](mr-url) влит
+- [[TICKET-ID](jira-url)] Описание (repo) — [MR !N](mr-url) влит — _уточнение из Jira/диффа при необходимости_
 - repo-name: Краткое описание сделанной работы на основе диффов
 
 ### Планы на сегодня
-- [[TICKET-ID](jira-url)] Описание (В работе)
-- [MR !N](mr-url) — ожидает ревью / доработка по замечаниям
+- [[TICKET-ID](jira-url)] Jira summary (В работе, продолжение — repo / MR если есть)
+- [[TICKET-ID](jira-url)] Jira summary (To Do, Priority — в план)
+- [MR !N](mr-url) — ожидает ревью / доработка по замечаниям (project-name)
 
 ### Заблокировано
 - [[TICKET-ID](jira-url)] Описание (Заблокировано — причина, если известна)
