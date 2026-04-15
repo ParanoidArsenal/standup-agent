@@ -1,0 +1,21 @@
+# Standup Prep Agent — Configuration (example)
+# Copy this file to `standup.conf` and edit the values below.
+# `standup.conf` is consumed by scripts/collect-standup-data.sh.
+
+# Git author email to filter commits by.
+# Must match the email in `git config user.email` of the tracked repos.
+AUTHOR_EMAIL=you@example.com
+
+# Mattermost channel ID for posting the standup.
+# Leave empty to print to stdout only.
+STANDUP_CHANNEL_ID=
+
+# Repositories to scan for git activity.
+# One path per line inside the REPOS=( ... ) block.
+# ~ is expanded to $HOME automatically. Missing paths are skipped silently.
+REPOS=(
+  ~/work/projects/my-service
+  ~/work/projects/web-client
+  ~/work/projects/e2e-tests
+  ~/work/projects/monorepo
+)
