@@ -49,7 +49,7 @@ Group `jira_updated` issues by status name:
 
 ### 4a. Enrich claimed tickets (optional, on-demand)
 
-После Step 6a — для каждого `claimed_jira_key` (тикета, связанного с коммитом или MR) при необходимости вызови `mcp__jira__jira_get_issue` с `{ "issue_key": "TICKET-ID" }`, чтобы получить `description`. Используй это только тогда, когда коммиты/MR сами по себе не объясняют суть (например, коммит «fix» без подробностей). Возьми из описания 1 короткую фразу — добавишь её в раздел «Сделано вчера» как уточнение. Не вызывай для каждого тикета — только там, где реально нужно.
+После Step 6a — для каждого `claimed_jira_key` (тикета, связанного с коммитом или MR) при необходимости вызови `mcp__jira__jira_get_issue` с `{ "issue_key": "TICKET-ID" }`, чтобы получить `description`. Используй это **только** тогда, когда Jira summary настолько непонятен, что коллеги не поймут, о чём речь (например, summary = «fix» или «update»). Возьми из описания 1 короткую **нетехническую** фразу о сути задачи (что исправлено / что добавлено с точки зрения пользователя). Не вызывай для каждого тикета — только там, где реально нужно. **Никогда** не добавляй названия файлов, компонентов, хуков, функций или деталей реализации.
 
 If Jira MCP is unavailable or the `jira_search` tool call fails, add "(Jira недоступна)" note in the output and continue with other sources. Если недоступен только один из двух `jira_search` — используй то, что получилось, и пометь пропущенный блок соответственно.
 
@@ -106,11 +106,11 @@ Using the associations from 6a, build the final output lines. For each group of 
 - **Format with Jira and open MR**: `[TICKET-ID](jira-url) Jira summary — [MR !N](mr-url) in review`
 - **Format with Jira only** (no MR match): `[TICKET-ID](jira-url) Jira summary (repo_name)`
 - Use the Jira summary (not the commit message) as the description
-- **Enrichment (optional)**: when the Jira summary alone is vague (e.g. «fix», «update»), append a short `— <1-sentence gist>` pulled from the Jira description via `jira_get_issue` (Step 4a) OR from the diffstat/files collected in Step 3b (which files changed, new tests added, etc). The goal is a comprehensive one-line description of what was actually done — combine Jira summary + concrete code changes when both add value.
+- **Enrichment (optional, only for vague summaries)**: when the Jira summary alone is too vague to understand the task (e.g. «fix», «update», «changes»), append a short `— <1-sentence gist>` pulled from the Jira description via `jira_get_issue` (Step 4a). Describe **what** was fixed or added from the user/business perspective, NOT how it was implemented. Do NOT mention file names, component names, function names, libraries, hooks, or any code-level details — the standup is shared with team members who need to understand what changed, not how.
 
-**Unclaimed commits** (not in `claimed_commits`): group by `repo_name`. For each group, use the **summaries** from Step 3b (which are always populated — either diff-based or commit-message fallback):
-- Emit one line per summary item: `repo_name: summary text`
-- If multiple summary items exist for the repo, emit multiple lines
+**Unclaimed commits** (not in `claimed_commits`): group by `repo_name`. For each group, summarize in **non-technical, user-facing language** what was changed (e.g. «мелкие правки UI на странице цен» instead of listing file names or component internals):
+- Emit one line per logical change: `repo_name: краткое описание`
+- Merge trivially related commits into one line where possible
 - Assign to **Done**
 
 **Unclaimed Jira issues** (not in `claimed_jira_keys`): emit each with its status-based section:
@@ -158,8 +158,8 @@ Use today's date formatted as DD.MM.YYYY.
 ## Стендап — DD.MM.YYYY
 
 ### Сделано вчера
-- [[TICKET-ID](jira-url)] Описание (repo) — [MR !N](mr-url) влит — _уточнение из Jira/диффа при необходимости_
-- repo-name: Краткое описание сделанной работы на основе диффов
+- [[TICKET-ID](jira-url)] Описание (repo) — [MR !N](mr-url) влит
+- repo-name: Краткое нетехническое описание сделанной работы
 
 ### Планы на сегодня
 - [[TICKET-ID](jira-url)] Jira summary (В работе, продолжение — repo / MR если есть)
